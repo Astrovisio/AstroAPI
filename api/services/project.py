@@ -66,6 +66,63 @@ class ProjectService:
         self.session.refresh(db_project)
         return self.get_project(db_project.id)
 
+    def _build_project_read(self, project: Project) -> ProjectRead:
+        """Assemble the read model for an already-loaded project.
+
+        Pure reads, no commit. The previous version called FileService.get_file per
+        file, which committed each time; every commit expired the File instances
+        this loop iterates, and the refresh that followed raised
+        ObjectDeletedError whenever a concurrent request had removed the row.
+
+        The link and variable-config lookups are batched into one query each
+        instead of one per file and one per variable.
+        """
+        project_read = ProjectRead.model_validate(project)
+
+        links = {
+            link.file_id: link
+            for link in self.session.exec(
+                select(FileProjectLink).where(
+                    FileProjectLink.project_id == project.id
+                )
+            ).all()
+        }
+        configs = {
+            (cfg.file_id, cfg.variable_id): cfg
+            for cfg in self.session.exec(
+                select(ProjectFileVariableConfig).where(
+                    ProjectFileVariableConfig.project_id == project.id
+                )
+            ).all()
+        }
+
+        variable_service = VariableService(self.session)
+        files_by_id = {f.id: f for f in project_read.files}
+
+        for file in project.files:
+            file_read = files_by_id.get(file.id)
+            if file_read is None:
+                continue
+
+            link = links.get(file.id)
+            if link is not None:
+                file_read.downsampling = link.downsampling
+                file_read.processed = link.processed
+                file_read.processed_path = link.processed_path
+                file_read.order = link.order
+
+            for var in file.variables:
+                cfg = configs.get((file.id, var.id))
+                for j, v in enumerate(file_read.variables):
+                    if v.var_name == var.var_name:
+                        file_read.variables[j] = variable_service.build_variable_read(
+                            var, cfg
+                        )
+
+        # Re-validated on purpose, not redundantly: ProjectRead.order_files sorts by
+        # FileRead.order, and order is only known once the links above are applied.
+        return ProjectRead.model_validate(project_read)
+
     def get_project(self, project_id: int) -> ProjectRead:
         """Get project with all files and variables loaded."""
 
@@ -77,34 +134,17 @@ class ProjectService:
         project = self.session.exec(statement).first()
         if not project:
             raise ProjectNotFoundError(project_id)
+
+        # Assigned before building the read so the response carries the new value,
+        # but committed only once every read is done: a commit mid-read expires the
+        # instances still being iterated.
         project.last_opened = datetime.utcnow()
-        temp_project_read = ProjectRead.model_validate(project)
+        project_read = self._build_project_read(project)
 
-        variable_service = VariableService(self.session)
-        file_service = FileService(self.session)
-        for file in project.files:
-            file_config = file_service.get_file(project.id, file.id)
-            for var in file.variables:
-                cfg = self.session.exec(
-                    select(ProjectFileVariableConfig).where(
-                        ProjectFileVariableConfig.project_id == project.id,
-                        ProjectFileVariableConfig.file_id == file.id,
-                        ProjectFileVariableConfig.variable_id == var.id,
-                    )
-                ).first()
-                for i, f in enumerate(temp_project_read.files):
-                    if f.id == file.id:
-                        f.downsampling = file_config.downsampling
-                        f.processed = file_config.processed
-                        f.processed_path = file_config.processed_path
-                        f.order = file_config.order
-                        for j, v in enumerate(f.variables):
-                            if v.var_name == var.var_name:
-                                temp_project_read.files[i].variables[j] = (
-                                    variable_service.build_variable_read(var, cfg)
-                                )
+        self.session.add(project)
+        self.session.commit()
 
-        return ProjectRead.model_validate(temp_project_read)
+        return project_read
 
     def get_projects(self) -> List[ProjectRead]:
         """Get all projects with files and variables loaded."""
@@ -113,39 +153,10 @@ class ProjectService:
             selectinload(Project.files).selectinload(File.variables)
         )
         projects = self.session.exec(statement).all()
-        pjs = [ProjectRead.model_validate(p) for p in projects]
-        variable_service = VariableService(self.session)
-        file_service = FileService(self.session)
-        for project in projects:
-            for file in project.files:
-                file_config = file_service.get_file(project.id, file.id)
-                variable_service.get_file_variable_configs(project.id, file.id)
-                for var in file.variables:
-                    cfg = self.session.exec(
-                        select(ProjectFileVariableConfig).where(
-                            ProjectFileVariableConfig.project_id == project.id,
-                            ProjectFileVariableConfig.file_id == file.id,
-                            ProjectFileVariableConfig.variable_id == var.id,
-                        )
-                    ).first()
-                    for i, f in enumerate(
-                        next(p for p in pjs if p.id == project.id).files
-                    ):
-                        if f.id == file.id:
-                            f.downsampling = file_config.downsampling
-                            f.processed = file_config.processed
-                            f.processed_path = file_config.processed_path
-                            f.order = file_config.order
-                            for j, v in enumerate(f.variables):
-                                if v.var_name == var.var_name:
-                                    next(p for p in pjs if p.id == project.id).files[
-                                        i
-                                    ].variables[
-                                        j
-                                    ] = variable_service.build_variable_read(
-                                        var, cfg
-                                    )
-        return [ProjectRead.model_validate(p) for p in pjs]
+
+        # Listing does not mark every project as opened: that only used to happen
+        # as a side effect of the per-file commit removed above.
+        return [self._build_project_read(project) for project in projects]
 
     def replace_project_files(
         self, project_id: int, new_file_paths: List[str]

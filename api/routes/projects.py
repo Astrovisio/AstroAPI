@@ -75,7 +75,9 @@ def replace_project_files(
 @router.get("/{project_id}/file/{file_id}", response_model=FileRead)
 def read_file(*, project_id: int, file_id: int, service: FileServiceDep):
     """Get a single file in a project"""
-    return service.get_file(project_id=project_id, file_id=file_id)
+    return service.get_file(
+        project_id=project_id, file_id=file_id, touch_project=True
+    )
 
 
 @router.put("/{project_id}/file/{file_id}", response_model=FileRead)

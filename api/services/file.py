@@ -43,13 +43,19 @@ class FileService:
     def __init__(self, session: Session):
         self.session = session
 
-    def get_file(self, project_id: int, file_id: int) -> FileRead:
-        """Get a single file in a project with its variable configurations."""
+    def get_file(
+        self, project_id: int, file_id: int, touch_project: bool = False
+    ) -> FileRead:
+        """Get a single file in a project with its variable configurations.
+
+        Reads only, unless ``touch_project`` is set. Committing while a caller is
+        iterating ORM instances expires them, and the resulting refresh raises
+        ObjectDeletedError if a concurrent request removed the row meanwhile, so
+        the ``last_opened`` write happens once at the very end.
+        """
         db_project = self.session.get(Project, project_id)
         if not db_project:
             raise ProjectNotFoundError(project_id=project_id)
-        db_project.last_opened = datetime.utcnow()
-        self.session.commit()
 
         db_file = self.session.exec(
             select(File, FileProjectLink)
@@ -85,6 +91,11 @@ class FileService:
                     file_read.variables[i] = variable_service.build_variable_read(
                         var, cfg
                     )
+
+        if touch_project:
+            db_project.last_opened = datetime.utcnow()
+            self.session.add(db_project)
+            self.session.commit()
 
         return file_read
 
