@@ -1,9 +1,12 @@
+import os
+from contextlib import nullcontext
 from threading import Thread
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 
-import msgpack
+import polars as pl
 from sqlmodel import Session, select
 
+from api.datapack import SUFFIX, is_datapack, write_datapack
 from api.db import SessionLocal
 from api.models import FileProjectLink, FileRead, ProcessJob
 from api.utils import data_processor
@@ -68,51 +71,111 @@ class ProcessJobService:
 
     def _run_file_processing(self, job_id: int, project_id: int, file_data: FileRead):
         """Run the actual file processing in background thread"""
-        with SessionLocal() as session:
-            try:
+        result_path = (
+            f"./data/astrovisio_files/"
+            f"project_{project_id}_file_{file_data.id}_processed{SUFFIX}"
+        )
+        tmp_path = f"{result_path}.tmp"
 
-                def progress_callback(progress: float):
-                    progress = round(progress, 2)
-                    self._update_job_progress(job_id, progress)
+        try:
 
-                self._update_job_status(job_id, "processing")
+            def progress_callback(progress: float):
+                progress = round(progress, 2)
+                self._update_job_progress(job_id, progress)
 
-                processed_file_data = data_processor.process_data(
-                    file_config=file_data,
-                    progress_callback=progress_callback,
+            self._update_job_status(job_id, "processing")
+
+            processed_file_data = data_processor.process_data(
+                file_config=file_data,
+                progress_callback=progress_callback,
+            )
+
+            # Write to a temporary path first: a crash mid-write must not destroy
+            # the previous good result, since result_path is deterministic.
+            self._write_result(tmp_path, processed_file_data)
+            os.replace(tmp_path, result_path)
+
+            with SessionLocal() as update_session:
+                statement = select(FileProjectLink).where(
+                    FileProjectLink.project_id == project_id,
+                    FileProjectLink.file_id == file_data.id,
                 )
+                file_link = update_session.exec(statement).first()
+                file_link.processed = True
+                file_link.processed_path = result_path
+                update_session.add(file_link)
+                update_session.commit()
 
-                result_path = f"./data/astrovisio_files/project_{project_id}_file_{file_data.id}_processed.msgpack"
+            self._update_job_completion(job_id, result_path)
 
-                data_dict = {
-                    "columns": processed_file_data.columns,
-                    "rows": processed_file_data.to_numpy().tolist(),
-                }
-                binary_data = msgpack.packb(data_dict, use_bin_type=True)
+        except Exception as e:
+            self._discard(tmp_path)
+            self._update_job_error(job_id, str(e))
 
-                with open(result_path, "wb") as f:
-                    f.write(binary_data)
+    @staticmethod
+    def _write_result(path: str, df: pl.DataFrame) -> None:
+        """Serialize the dataframe in the binary datapack format.
 
-                with SessionLocal() as update_session:
-                    statement = select(FileProjectLink).where(
-                        FileProjectLink.project_id == project_id,
-                        FileProjectLink.file_id == file_data.id,
-                    )
-                    file_link = update_session.exec(statement).first()
-                    file_link.processed = True
-                    file_link.processed_path = result_path
-                    update_session.add(file_link)
-                    update_session.commit()
+        See api/datapack.py for the layout and why it is column-major float32.
+        """
+        write_datapack(path, df)
 
-                self._update_job_completion(job_id, result_path)
+    @staticmethod
+    def _discard(path: str) -> None:
+        """Remove a partial file, ignoring failures."""
+        try:
+            os.remove(path)
+        except OSError:
+            pass
 
-            except Exception as e:
-                self._update_job_error(job_id, str(e))
+    @staticmethod
+    def invalidate_incompatible_results(
+        session: Optional[Session] = None,
+    ) -> List[int]:
+        """Un-mark files whose stored payload is not in the current datapack format.
 
-                self._update_job_completion(job_id, result_path)
+        Payloads written before the format switch are still on disk and still
+        referenced by the database. Serving one would hand the client bytes it
+        cannot parse, so the file is marked unprocessed and must be redone.
+        """
+        with nullcontext(session) if session is not None else SessionLocal() as db:
+            statement = select(FileProjectLink).where(
+                FileProjectLink.processed == True  # noqa: E712 - SQL, not Python
+            )
+            invalidated = []
+            for link in db.exec(statement):
+                if link.processed_path and is_datapack(link.processed_path):
+                    continue
+                link.processed = False
+                link.processed_path = None
+                db.add(link)
+                invalidated.append(link.file_id)
+            if invalidated:
+                db.commit()
+            return invalidated
 
-            except Exception as e:
-                self._update_job_error(job_id, str(e))
+    @staticmethod
+    def reconcile_interrupted_jobs(session: Optional[Session] = None) -> List[int]:
+        """Fail jobs left mid-flight by a server restart.
+
+        Processing runs in daemon threads, so a restart kills them without
+        touching the database. Such a job would stay in "processing" forever,
+        and a client polling until progress reaches 1.0 would never stop.
+        """
+        with nullcontext(session) if session is not None else SessionLocal() as db:
+            statement = select(ProcessJob).where(
+                ProcessJob.status.in_(("pending", "processing"))
+            )
+            stale = list(db.exec(statement))
+            stale_ids = [job.id for job in stale]
+            for job in stale:
+                job.status = "error"
+                job.progress = 1.0
+                job.error = "interrupted by server restart"
+                db.add(job)
+            if stale:
+                db.commit()
+            return stale_ids
 
     def _update_job_progress(self, job_id: int, progress: float):
         """Update job progress"""

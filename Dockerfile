@@ -15,4 +15,5 @@ COPY . /app
 
 ENV PYTHONPATH=/app
 
-CMD ["uv", "run", "api/main.py", "--host", "0.0.0.0"]
+# Host, port and log level come from API_HOST / API_PORT / API_LOG_LEVEL.
+CMD ["uv", "run", "api/main.py"]
