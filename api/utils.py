@@ -98,9 +98,8 @@ class DataProcessor:
         return mapping_files, mapping_histos
 
     @staticmethod
-    def process_data(file_config: FileRead, progress_callback=None) -> str:
-        combined_df = pl.DataFrame()
-
+    def process_data(file_config: FileRead, progress_callback=None) -> pl.DataFrame:
+        
         def scaled_callback(progress):
             if progress_callback:
                 progress_callback(progress * 0.8)
@@ -109,11 +108,8 @@ class DataProcessor:
             file=file_config, progress_callback=scaled_callback
         )
         if progress_callback:
-            progress_callback(0.85)
-        combined_df = pl.concat([combined_df, df]).unique()
-        if progress_callback:
             progress_callback(0.95)
-        return combined_df
+        return df
 
 
 data_processor = DataProcessor()

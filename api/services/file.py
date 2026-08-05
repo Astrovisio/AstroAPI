@@ -114,7 +114,10 @@ class FileService:
             )
         ).first()
         file_config.processed = False
-        os.remove(file_config.processed_path) if file_config.processed_path else None
+        # The processed file may already be gone (deleted by hand, volume reset): that must
+        # not make every later update of this file fail.
+        if file_config.processed_path and os.path.exists(file_config.processed_path):
+            os.remove(file_config.processed_path)
         file_config.processed_path = None
         file_config.order = file_update.order
 
@@ -374,8 +377,10 @@ class FileService:
 
     def create_render(self, project_id: int, file_id: int) -> None:
         """Create default render settings for a specific file"""
-        cfgs = self.session.exec(
-            select(ProjectFileVariableConfig).where(
+        rows = self.session.exec(
+            select(ProjectFileVariableConfig, Variable)
+            .join(Variable, ProjectFileVariableConfig.variable_id == Variable.id)
+            .where(
                 ProjectFileVariableConfig.project_id == project_id,
                 ProjectFileVariableConfig.file_id == file_id,
                 ProjectFileVariableConfig.selected == 1,
@@ -383,16 +388,21 @@ class FileService:
         ).all()
         existing_renders = self.session.exec(
             select(RenderSettings).where(
-                RenderSettings.config_id.in_([cfg.id for cfg in cfgs])
+                RenderSettings.config_id.in_([cfg.id for cfg, _ in rows])
             )
         ).all()
         if existing_renders:
             return
-        for cfg in cfgs:
+        for cfg, var in rows:
+            # The selected range is null until the client sets one: use the full range.
             render = RenderSettings(
                 config_id=cfg.id,
-                vis_thr_min=cfg.thr_min_sel,
-                vis_thr_max=cfg.thr_max_sel,
+                vis_thr_min=cfg.thr_min_sel
+                if cfg.thr_min_sel is not None
+                else var.thr_min,
+                vis_thr_max=cfg.thr_max_sel
+                if cfg.thr_max_sel is not None
+                else var.thr_max,
             )
             self.session.add(render)
 
