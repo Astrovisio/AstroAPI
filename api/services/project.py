@@ -123,8 +123,11 @@ class ProjectService:
         # FileRead.order, and order is only known once the links above are applied.
         return ProjectRead.model_validate(project_read)
 
-    def get_project(self, project_id: int) -> ProjectRead:
-        """Get project with all files and variables loaded."""
+    def get_project(self, project_id: int, touch: bool = True) -> ProjectRead:
+        """Get project with all files and variables loaded.
+
+        ``touch`` marks it as opened; off for reads that only echo back an edit.
+        """
 
         statement = (
             select(Project)
@@ -138,11 +141,13 @@ class ProjectService:
         # Assigned before building the read so the response carries the new value,
         # but committed only once every read is done: a commit mid-read expires the
         # instances still being iterated.
-        project.last_opened = datetime.utcnow()
+        if touch:
+            project.last_opened = datetime.utcnow()
         project_read = self._build_project_read(project)
 
-        self.session.add(project)
-        self.session.commit()
+        if touch:
+            self.session.add(project)
+            self.session.commit()
 
         return project_read
 
@@ -202,7 +207,7 @@ class ProjectService:
         if not db_project:
             raise ProjectNotFoundError(project_id)
 
-        db_project.last_opened = datetime.utcnow()
+        # No last_opened bump: editing metadata (favourite, name, ...) is not opening it.
 
         for field, value in project_update.model_dump(exclude_unset=True).items():
             if field != "order":
@@ -221,7 +226,7 @@ class ProjectService:
                     self.session.add(fpl)
 
         self.session.commit()
-        return self.get_project(project_id)
+        return self.get_project(project_id, touch=False)
 
     def delete_project(self, project_id: int) -> bool:
         """Delete project and handle cascading deletes."""

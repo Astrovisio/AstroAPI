@@ -99,6 +99,15 @@ class TestUpdateProject:
         assert data["name"] == "Updated Project"
         assert data["description"] == "updated"
 
+    def test_update_project_keeps_last_opened(self, client: TestClient):
+        # Toggling favourite must not count as opening the project.
+        project = client.get("/api/projects/").json()[0]
+        project_id, before = project["id"], project["last_opened"]
+        update_data = {"name": project["name"], "description": project["description"], "favourite": True}
+        response = client.put(f"/api/projects/{project_id}", json=update_data)
+        assert response.status_code == 200
+        assert response.json()["last_opened"] == before
+
     def test_update_project_files(self, client: TestClient):
         """Test updating project with valid data"""
         response = client.get("/api/projects/")
