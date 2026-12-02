@@ -199,7 +199,7 @@ class TestFailedProcessing:
             return check.exec(select(ProcessJob).where(ProcessJob.id == job_id)).one()
 
     def test_error_is_recorded_and_job_not_marked_done(
-        self, monkeypatch, session: Session, patched_session_factory
+        self, monkeypatch, session: Session, patched_session_factory, caplog
     ):
         job = make_job(session, status="pending", progress=0.0)
         session.commit()
@@ -217,6 +217,8 @@ class TestFailedProcessing:
         # The old code called _update_job_completion inside the except block, so
         # the client saw "done" and downloaded a stale payload from a previous run.
         assert stored.result_path is None
+        # The traceback must reach the log, not only the message in the job row.
+        assert any(r.exc_info and "processing blew up" in str(r.exc_info[1]) for r in caplog.records)
 
     def test_partial_file_is_discarded_and_result_not_created(
         self, monkeypatch, session: Session, patched_session_factory

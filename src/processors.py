@@ -9,7 +9,9 @@ from src.utils import getFileType
 
 
 def downsample_dataframe(file: FileRead, df: pl.DataFrame) -> pl.DataFrame:
-    if file and "downsampling" in file.model_dump():
+    # sample() always gathers a full copy, even at fraction 1.0 (the default):
+    # skip it when nothing would be dropped.
+    if file.downsampling is not None and file.downsampling < 1:
         df = df.sample(fraction=file.downsampling)
     return df
 

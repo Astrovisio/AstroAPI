@@ -4,7 +4,8 @@ services:
     container_name: astroapi
     build: .
     ports:
-      - "8000:8000"
+      # Localhost only: the API has no authentication and must not be reachable from the LAN.
+      - "127.0.0.1:8000:8000"
     networks:
       - astronw
     volumes:

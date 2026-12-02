@@ -1,3 +1,4 @@
+import logging
 import os
 from contextlib import nullcontext
 from threading import Thread
@@ -12,6 +13,8 @@ from api.models import FileProjectLink, FileRead, ProcessJob
 from api.utils import data_processor
 
 from .file import FileService
+
+logger = logging.getLogger(__name__)
 
 
 class ProcessJobService:
@@ -109,6 +112,8 @@ class ProcessJobService:
             self._update_job_completion(job_id, result_path)
 
         except Exception as e:
+            # The job row keeps only the message; the traceback goes to the log.
+            logger.exception("Processing job %d failed", job_id)
             self._discard(tmp_path)
             self._update_job_error(job_id, str(e))
 

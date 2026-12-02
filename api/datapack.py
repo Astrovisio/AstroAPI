@@ -59,11 +59,10 @@ def write_datapack(path: str, df: pl.DataFrame, buffer_size: int = 1 << 22) -> N
             f.write(encoded)
         for name in columns:
             values = df.get_column(name).to_numpy()
-            # astype with copy=False is a no-op when the column is already
-            # contiguous float32, which is the common case.
-            f.write(
-                np.ascontiguousarray(values.astype(np.float32, copy=False)).tobytes()
-            )
+            # No copy when the column is already contiguous little-endian float32,
+            # the common case; writing the buffer itself avoids the extra copy
+            # tobytes() would make (one more column of RAM at peak).
+            f.write(np.ascontiguousarray(values, dtype="<f4").data)
 
 
 def read_datapack(path: str) -> tuple[list[str], dict[str, np.ndarray]]:
