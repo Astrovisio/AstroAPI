@@ -1,12 +1,16 @@
 import gc
+import logging
 from typing import Dict, List
 
 import numpy as np
 
+from api.exceptions import DataProcessingError
 from api.models import HistoBase, VariableBase
 from src.loaders import load_data
 from src.processors import fits_to_dataframe
 from src.utils import getFileType
+
+logger = logging.getLogger(__name__)
 
 
 def getSimFamily(path: str) -> List[str]:
@@ -32,52 +36,48 @@ def getKeys(path: str, family=None) -> list:
         return keys
 
 
-def finite_min_max(series):
-    data = series.to_numpy()
-    data = data[np.isfinite(data)]
-    return float(np.nanmin(data)), float(np.nanmax(data))
-
-
 def get_file_stats(file: str, nbins: int = 50) -> Dict[str, object]:
-    def build_bins(counts: np.ndarray, edges: np.ndarray) -> List[HistoBase]:
-        if counts is None and edges is None:
-            return []
-        bins: List[HistoBase] = []
-        for i in range(len(counts)):
-            bins.append(
-                HistoBase(
-                    bin_index=int(i),
-                    bin_min=float(edges[i]),
-                    bin_max=float(edges[i + 1]),
-                    count=int(counts[i]),
-                )
-            )
-        return bins
+    """Thresholds and histograms per variable, plus the point count.
 
+    A variable without any finite value cannot be thresholded or displayed: it
+    is left out and logged instead of failing the whole project creation. A file
+    left with no variable at all is an error, since there is nothing to show.
+    """
     thresholds: Dict[str, VariableBase] = {}
     histograms: Dict[str, List[HistoBase]] = {}
-    total_points = 0
+    skipped: List[str] = []
+
+    def add(var_name: str, values: np.ndarray, unit: str) -> None:
+        values = values[np.isfinite(values)]
+        if values.size == 0:
+            skipped.append(var_name)
+            return
+        thr_min, thr_max = float(values.min()), float(values.max())
+        thresholds[var_name] = VariableBase(
+            var_name=var_name, thr_min=thr_min, thr_max=thr_max, unit=unit
+        )
+        try:
+            counts, edges = np.histogram(values, bins=nbins, range=(thr_min, thr_max))
+        except ValueError:
+            # e.g. max - min overflows float64: thresholds are still usable.
+            histograms[var_name] = []
+            return
+        histograms[var_name] = [
+            HistoBase(
+                bin_index=i,
+                bin_min=float(edges[i]),
+                bin_max=float(edges[i + 1]),
+                count=int(counts[i]),
+            )
+            for i in range(len(counts))
+        ]
 
     if getFileType(file) == "fits":
         cube = fits_to_dataframe(file)
         total_points = cube.shape[0]
         for key in ("x", "y", "z", "value"):
-            if key not in cube.columns:
-                continue
-            thr_min, thr_max = finite_min_max(cube[key])
-            thresholds[key] = VariableBase(
-                var_name=key,
-                thr_min=thr_min,
-                thr_max=thr_max,
-                unit=key,
-            )
-            data = cube[key].to_numpy()
-            data = data[np.isfinite(data)]
-            try:
-                counts, edges = np.histogram(data, bins=nbins, range=(thr_min, thr_max))
-            except ValueError:
-                counts, edges = None, None
-            histograms[key] = build_bins(counts, edges)
+            if key in cube.columns:
+                add(key, cube[key].to_numpy(), unit=key)
         del cube
     else:
         with load_data(file) as sim:
@@ -89,52 +89,26 @@ def get_file_stats(file: str, nbins: int = 50) -> Dict[str, object]:
 
             for key in keys:
                 data = sim[key]
+                unit = str(data.units)
                 if getattr(data, "ndim", 1) > 1:
                     for i in range(data.shape[1]):
-                        subarray = data[:, i]
-                        subarray = subarray[np.isfinite(subarray)]
-                        var_name = f"{key}-{i}"
-
-                        thr_min = float(np.nanmin(subarray))
-                        thr_max = float(np.nanmax(subarray))
-                        thresholds[var_name] = VariableBase(
-                            var_name=var_name,
-                            thr_min=thr_min,
-                            thr_max=thr_max,
-                            unit=str(data.units),
-                        )
-
-                        try:
-                            counts, edges = np.histogram(
-                                subarray, bins=nbins, range=(thr_min, thr_max)
-                            )
-                        except ValueError:
-                            # handle the case where all values are identical
-                            counts, edges = None, None
-                        histograms[var_name] = build_bins(counts, edges)
+                        add(f"{key}-{i}", np.asarray(data[:, i]), unit)
                 else:
-                    arr = data[np.isfinite(data)]
-
-                    thr_min = float(np.nanmin(arr))
-                    thr_max = float(np.nanmax(arr))
-                    thresholds[key] = VariableBase(
-                        var_name=key,
-                        thr_min=thr_min,
-                        thr_max=thr_max,
-                        unit=str(data.units),
-                    )
-
-                    try:
-                        counts, edges = np.histogram(
-                            arr, bins=nbins, range=(thr_min, thr_max)
-                        )
-                    except ValueError:
-                        # handle the case where all values are identical
-                        counts, edges = None, None
-                    histograms[key] = build_bins(counts, edges)
+                    add(key, np.asarray(data), unit)
             del sim
 
     gc.collect()
+
+    if skipped:
+        logger.warning(
+            "%s: variables without finite values left out: %s", file, skipped
+        )
+    if not thresholds:
+        raise DataProcessingError(
+            f"'{file}' has no finite values to display",
+            context={"file_path": file, "skipped_variables": skipped},
+        )
+
     return {
         "total_points": total_points,
         "thresholds": thresholds,

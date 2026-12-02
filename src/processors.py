@@ -82,7 +82,12 @@ def filter_dataframe(df: pl.DataFrame, file: FileRead) -> pl.DataFrame:
     filtered_df: pl.DataFrame = df.clone()
 
     for var in file.variables:
-        if var.selected and var.thr_min_sel and var.thr_max_sel:
+        # "is not None", never truthiness: 0.0 is a real bound (FITS axes start at 0).
+        if (
+            var.selected
+            and var.thr_min_sel is not None
+            and var.thr_max_sel is not None
+        ):
             filtered_df = filtered_df.filter(
                 pl.col(var.var_name).is_between(var.thr_min_sel, var.thr_max_sel)
             )

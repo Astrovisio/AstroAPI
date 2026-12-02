@@ -7,7 +7,7 @@ import polars as pl
 from sqlmodel import SQLModel
 
 from api.models import FileCreate, FileRead, HistoBase, VariableBase
-from src import gets, processors
+from src import gets, processors, utils
 
 logger = logging.getLogger(__name__)
 
@@ -49,7 +49,7 @@ class DataProcessor:
         mapping_files = {}
         mapping_histos = {}
         for file_path in file_paths:
-            file_type = "hdf5" if file_path.endswith(".hdf5") else "fits"
+            file_type = utils.getFileType(file_path)
             file_name = os.path.basename(file_path).rsplit(".", 1)[0]
             file_size = os.path.getsize(file_path)
             file = FileCreate(

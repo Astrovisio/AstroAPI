@@ -46,6 +46,15 @@ class TestErrorContract:
 
 
 @pytest.mark.order(5)
+class TestUpperCaseExtension:
+    def test_upper_case_hdf5_is_stored_as_hdf5(self, real_client: TestClient):
+        # The validator lower-cases extensions; the stored type used not to.
+        project = create(real_client, "UPPER.HDF5")
+
+        assert project["files"][0]["type"] == "hdf5"
+
+
+@pytest.mark.order(5)
 class TestFileNotInProject:
     @pytest.fixture
     def ids(self, real_client: TestClient) -> tuple:

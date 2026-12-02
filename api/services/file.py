@@ -27,6 +27,8 @@ from api.models import (
     VariableHistogram,
 )
 
+from src.utils import getFileType
+
 from .variable import VariableService
 
 
@@ -224,7 +226,7 @@ class FileService:
             if existing_file:
                 db_file = existing_file
             else:
-                file_type = "hdf5" if file_path.endswith(".hdf5") else "fits"
+                file_type = getFileType(file_path)
                 db_file = File(
                     type=file_type,
                     name=file_variables_map[file_path].name,
