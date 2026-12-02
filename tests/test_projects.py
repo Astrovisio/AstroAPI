@@ -160,3 +160,56 @@ class TestDeleteProject:
         data = response.json()
 
         assert data == {"message": "Project deleted successfully"}
+
+
+@pytest.mark.order(5)
+class TestSkippedVariables:
+    """Variables without finite values are left out and reported once."""
+
+    @pytest.fixture(autouse=True)
+    def stub_read_data(self, monkeypatch):
+        from api.models import FileCreate, VariableBase
+        from api.utils import DataProcessor
+
+        def read_data(paths):
+            files = {}
+            for path in paths:
+                file = FileCreate(type="hdf5", name=path, path=path, size=1)
+                file.variables.append(
+                    VariableBase(var_name="mass", unit="Msol", thr_min=0, thr_max=1)
+                )
+                file.skipped_variables = ["phi"]
+                files[path] = file
+            return files, {}
+
+        monkeypatch.setattr(DataProcessor, "read_data", staticmethod(read_data))
+
+    def test_create_reports_skipped(self, client: TestClient):
+        response = client.post(
+            "/api/projects/", json={"name": "skip", "paths": ["skip1.hdf5"]}
+        )
+
+        assert response.status_code == 200
+        assert response.json()["files"][0]["skipped_variables"] == ["phi"]
+
+    def test_replace_reports_skipped_for_added_files(self, client: TestClient):
+        project = client.post(
+            "/api/projects/", json={"name": "skip", "paths": ["skip2.hdf5"]}
+        ).json()
+
+        response = client.put(
+            f"/api/projects/{project['id']}/files",
+            json={"paths": ["skip2.hdf5", "skip3.hdf5"]},
+        )
+
+        added = next(f for f in response.json()["files"] if f["path"] == "skip3.hdf5")
+        assert added["skipped_variables"] == ["phi"]
+
+    def test_not_repeated_on_later_reads(self, client: TestClient):
+        project = client.post(
+            "/api/projects/", json={"name": "skip", "paths": ["skip4.hdf5"]}
+        ).json()
+
+        files = client.get(f"/api/projects/{project['id']}").json()["files"]
+
+        assert files[0]["skipped_variables"] == []

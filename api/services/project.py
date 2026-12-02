@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from sqlalchemy.orm import selectinload
 from sqlmodel import Session, select
@@ -7,6 +7,7 @@ from sqlmodel import Session, select
 from api.error_handlers import ProjectNotFoundError
 from api.models import (
     File,
+    FileCreate,
     FileProjectLink,
     Project,
     ProjectCreate,
@@ -20,6 +21,17 @@ from api.utils import data_processor
 
 from .file import FileService
 from .variable import VariableService
+
+
+def _with_skipped(
+    project_read: ProjectRead, file_variables_map: Dict[str, FileCreate]
+) -> ProjectRead:
+    """Tell the client which variables of the files just read were left out."""
+    for file in project_read.files:
+        created = file_variables_map.get(file.path)
+        if created is not None:
+            file.skipped_variables = created.skipped_variables
+    return project_read
 
 
 class ProjectService:
@@ -64,7 +76,7 @@ class ProjectService:
 
         self.session.commit()
         self.session.refresh(db_project)
-        return self.get_project(db_project.id)
+        return _with_skipped(self.get_project(db_project.id), file_variables_map)
 
     def _build_project_read(self, project: Project) -> ProjectRead:
         """Assemble the read model for an already-loaded project.
@@ -195,6 +207,7 @@ class ProjectService:
 
             file_service.add_histos_to_file(file_histos_map)
             self.session.commit()
+            return _with_skipped(self.get_project(project_id), file_variables_map)
 
         return self.get_project(project_id)
 

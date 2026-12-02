@@ -113,4 +113,5 @@ def get_file_stats(file: str, nbins: int = 50) -> Dict[str, object]:
         "total_points": total_points,
         "thresholds": thresholds,
         "histograms": histograms,
+        "skipped": skipped,
     }

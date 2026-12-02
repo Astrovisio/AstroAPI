@@ -58,6 +58,7 @@ class DataProcessor:
             file_stats = gets.get_file_stats(file_path)
             variables = file_stats["thresholds"]
             file.total_points = file_stats["total_points"]
+            file.skipped_variables = file_stats["skipped"]
             histos = file_stats["histograms"]
             for key, value in variables.items():
                 value.thr_min_sel = value.thr_min

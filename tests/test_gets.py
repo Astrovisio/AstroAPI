@@ -56,3 +56,6 @@ class TestVariablesWithoutFiniteValues:
 
         assert set(stats["thresholds"]) == {"x", "y", "z", "value"}
         assert stats["total_points"] == 24
+
+    def test_skipped_variables_are_returned(self, snapshot):
+        assert get_file_stats(snapshot)["skipped"] == ["phi"]
