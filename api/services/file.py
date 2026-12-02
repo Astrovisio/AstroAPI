@@ -1,11 +1,15 @@
 import os
 from datetime import datetime
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 from sqlalchemy.orm import selectinload
 from sqlmodel import Session, select
 
-from api.error_handlers import FileNotFoundError, ProjectNotFoundError
+from api.error_handlers import (
+    FileNotFoundError,
+    ProjectNotFoundError,
+    RenderNotFoundError,
+)
 from api.models import (
     File,
     FileCreate,
@@ -113,6 +117,9 @@ class FileService:
                 FileProjectLink.file_id == file_id,
             )
         ).first()
+        if not file_config:
+            # The file exists but is not part of this project.
+            raise FileNotFoundError(file_id=file_id)
         file_config.processed = False
         # The processed file may already be gone (deleted by hand, volume reset): that must
         # not make every later update of this file fail.
@@ -161,13 +168,15 @@ class FileService:
 
         return FileRead.model_validate(file_read)
 
-    def get_cached_file(self, project_id: int, file_id: int) -> FileRead:
-        """Check if file is already processed and return it."""
+    def get_cached_file(self, project_id: int, file_id: int) -> Optional[FileRead]:
+        """Return the file with its processed state, or None if not in the project."""
         db_file = self.session.exec(
             select(File, FileProjectLink)
             .join(FileProjectLink)
             .where(File.id == file_id, FileProjectLink.project_id == project_id)
         ).first()
+        if not db_file:
+            return None
 
         file_read = FileRead.model_validate(db_file[0])
         file_read.processed = db_file[1].processed
@@ -462,6 +471,8 @@ class FileService:
                 FileProjectLink.file_id == file_id,
             )
         ).first()
+        if not noise:
+            raise FileNotFoundError(file_id=file_id)
         render_reads = []
         for variable in render_data.variables:
             cfg_tuple = next(
@@ -472,6 +483,9 @@ class FileService:
                 continue
             cfg = cfg_tuple[0]
             render = next((r for r in renders if r.config_id == cfg.id), None)
+            if render is None:
+                # Created when processing starts; nothing is committed on raise.
+                raise RenderNotFoundError(file_id=file_id, var_name=variable.var_name)
             for key, value in variable.model_dump(exclude={"var_name"}).items():
                 setattr(render, key, value)
             self.session.add(render)

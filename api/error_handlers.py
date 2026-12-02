@@ -53,6 +53,19 @@ class VariableNotFoundError(APIException):
         )
 
 
+class RenderNotFoundError(APIException):
+    def __init__(self, file_id: int, var_name: str):
+        super().__init__(
+            status_code=status.HTTP_404_NOT_FOUND,
+            error_code="RENDER_NOT_FOUND",
+            detail=(
+                f"No render settings for variable '{var_name}' of file {file_id}: "
+                "process the file first"
+            ),
+            context={"file_id": file_id, "var_name": var_name},
+        )
+
+
 class FileProcessingError(APIException):
     def __init__(self, file_paths: list, error_details: str):
         super().__init__(

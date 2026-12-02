@@ -1,6 +1,6 @@
 from typing import Annotated, Generator
 
-from fastapi import Depends, HTTPException
+from fastapi import Depends
 from sqlmodel import Session
 
 from api.db import engine
@@ -8,11 +8,10 @@ from api.services import FileService, ProcessJobService, ProjectService
 
 
 def get_session() -> Generator[Session, None, None]:
-    try:
-        with Session(engine) as session:
-            yield session
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Internal Server Error: {str(e)}")
+    # No except around the yield: route exceptions are thrown back in here, and
+    # rewrapping them turned every APIException (404, 422) into a 500.
+    with Session(engine) as session:
+        yield session
 
 
 SessionDep = Annotated[Session, Depends(get_session)]
