@@ -45,6 +45,20 @@ Example (Linux):
 rm -rf /path/to/astrodata/astrovisio_files
 ```
 
+## Removing leftovers from older versions
+
+Older versions left database rows and processed `.avd` files behind when files were
+removed from a project or a project was deleted. To clean them up once, keeping
+your projects, run with the container up:
+
+```bash
+docker compose exec astroapi uv run python -m api.cleanup          # report only
+docker compose exec astroapi uv run python -m api.cleanup --apply  # delete
+```
+
+Without `--apply` nothing is changed. Only processed files named
+`project_*_file_*_processed.avd` that no project uses are deleted from disk.
+
 ## HDF5 file requirements
 AstroAPI reads HDF5 snapshots via pynbody. Any HDF5 format that pynbody opens (e.g., Gadget HDF5) is supported.
 
