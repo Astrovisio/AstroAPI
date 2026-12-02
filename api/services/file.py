@@ -1,3 +1,4 @@
+import logging
 import os
 from datetime import datetime
 from typing import Dict, List, Optional
@@ -30,6 +31,8 @@ from api.models import (
 from src.utils import getFileType
 
 from .variable import VariableService
+
+logger = logging.getLogger(__name__)
 
 
 class FileService:
@@ -188,28 +191,91 @@ class FileService:
 
     def remove_files_from_project(
         self, project_id: int, file_paths_to_remove: List[str]
-    ) -> None:
-        """Remove file-project links and orphaned files."""
+    ) -> List[str]:
+        """Detach files from a project; returns processed files to delete after commit."""
         files_to_remove = self.session.exec(
             select(File).where(File.path.in_(file_paths_to_remove))
         ).all()
+        return [
+            path
+            for db_file in files_to_remove
+            if (path := self.detach_file(project_id, db_file)) is not None
+        ]
 
-        for db_file in files_to_remove:
-            link = self.session.exec(
-                select(FileProjectLink).where(
-                    FileProjectLink.project_id == project_id,
-                    FileProjectLink.file_id == db_file.id,
+    def detach_file(self, project_id: int, db_file: File) -> Optional[str]:
+        """Remove a file from a project and everything that depends on the pair.
+
+        Variable configs (and their render settings) of the pair go, the link
+        goes, and the file with its variables and histograms goes too once no
+        project uses it. Nothing may be left behind: SQLite reuses the highest
+        id, so an orphan config would attach itself to the next file added.
+
+        Returns the processed file to delete, which the caller removes only
+        after committing (remove_processed_files).
+        """
+        configs = self.session.exec(
+            select(ProjectFileVariableConfig).where(
+                ProjectFileVariableConfig.project_id == project_id,
+                ProjectFileVariableConfig.file_id == db_file.id,
+            )
+        ).all()
+        for cfg in configs:
+            for render in self.session.exec(
+                select(RenderSettings).where(RenderSettings.config_id == cfg.id)
+            ).all():
+                self.session.delete(render)
+            self.session.delete(cfg)
+
+        processed_path = None
+        link = self.session.exec(
+            select(FileProjectLink).where(
+                FileProjectLink.project_id == project_id,
+                FileProjectLink.file_id == db_file.id,
+            )
+        ).first()
+        if link:
+            processed_path = link.processed_path
+            self.session.delete(link)
+        self.session.flush()
+
+        still_used = self.session.exec(
+            select(FileProjectLink).where(FileProjectLink.file_id == db_file.id)
+        ).first()
+        if not still_used:
+            variable_ids = [v.id for v in db_file.variables]
+            histograms = self.session.exec(
+                select(VariableHistogram).where(
+                    VariableHistogram.variable_id.in_(variable_ids)
                 )
-            ).first()
-            if link:
-                self.session.delete(link)
-
-            remaining_links = self.session.exec(
-                select(FileProjectLink).where(FileProjectLink.file_id == db_file.id)
             ).all()
+            for histogram in histograms:
+                for bin_row in self.session.exec(
+                    select(HistogramBin).where(
+                        HistogramBin.histogram_id == histogram.id
+                    )
+                ).all():
+                    self.session.delete(bin_row)
+                self.session.delete(histogram)
+            self.session.delete(db_file)  # variables cascade
 
-            if not remaining_links:
-                self.session.delete(db_file)
+        return processed_path
+
+    @staticmethod
+    def remove_processed_files(paths: List[str]) -> None:
+        """Delete processed files once the commit that dropped them succeeded.
+
+        Deleting before the commit would leave the database pointing at a
+        missing file if the commit failed.
+        """
+        for path in paths:
+            # Already gone (deleted by hand, volume reset) is fine. Not caught as
+            # FileNotFoundError: in this module that name is the API error class.
+            if not os.path.exists(path):
+                continue
+            try:
+                os.remove(path)
+            except OSError:
+                logger.warning("Could not delete processed file %s", path, exc_info=True)
 
     def add_files_to_project(
         self,

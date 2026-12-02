@@ -191,8 +191,11 @@ class ProjectService:
         files_to_remove = current_file_paths - new_file_paths_set
         if files_to_remove:
             file_service = FileService(self.session)
-            file_service.remove_files_from_project(project_id, list(files_to_remove))
+            processed = file_service.remove_files_from_project(
+                project_id, list(files_to_remove)
+            )
             self.session.commit()
+            FileService.remove_processed_files(processed)
 
         # Files to add
         files_to_add = new_file_paths_set - current_file_paths
@@ -241,16 +244,20 @@ class ProjectService:
         self.session.commit()
         return self.get_project(project_id, touch=False)
 
-    def delete_project(self, project_id: int) -> bool:
+    def delete_project(self, project_id: int) -> None:
         """Delete project and handle cascading deletes."""
         db_project = self.session.get(Project, project_id)
         if not db_project:
             raise ProjectNotFoundError(project_id)
-        if not db_project:
-            return False
 
-        self.session.delete(db_project)
+        file_service = FileService(self.session)
+        processed = [
+            path
+            for db_file in list(db_project.files)
+            if (path := file_service.detach_file(project_id, db_file)) is not None
+        ]
 
+        # Configs whose link was already gone (left by older versions).
         cfgs = self.session.exec(
             select(ProjectFileVariableConfig).where(
                 ProjectFileVariableConfig.project_id == project_id
@@ -259,7 +266,13 @@ class ProjectService:
         for cfg in cfgs:
             self.session.delete(cfg)
 
+        # The links were deleted above: reload the relationship so deleting the
+        # project does not try to delete them a second time.
+        self.session.flush()
+        self.session.expire(db_project, ["files"])
+        self.session.delete(db_project)
         self.session.commit()
+        FileService.remove_processed_files(processed)
 
     def duplicate_project(
         self, project_id: int, project: ProjectDuplicate
