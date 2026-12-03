@@ -7,7 +7,7 @@ from sqlalchemy.orm import selectinload
 from sqlmodel import Session, select
 
 from api.error_handlers import (
-    FileNotFoundError,
+    FileNotInProjectError,
     ProjectNotFoundError,
     RenderNotFoundError,
 )
@@ -77,7 +77,7 @@ class FileService:
         ).first()
 
         if not db_file:
-            raise FileNotFoundError(file_id=file_id)
+            raise FileNotInProjectError(file_id=file_id)
 
         file_obj, file_project_link_obj = db_file
         file_read = FileRead.model_validate(file_obj)
@@ -115,7 +115,7 @@ class FileService:
 
         db_file = self.session.get(File, file_id)
         if not db_file:
-            raise FileNotFoundError(file_id=file_id)
+            raise FileNotInProjectError(file_id=file_id)
         file_config = self.session.exec(
             select(FileProjectLink).where(
                 FileProjectLink.project_id == project_id,
@@ -124,7 +124,7 @@ class FileService:
         ).first()
         if not file_config:
             # The file exists but is not part of this project.
-            raise FileNotFoundError(file_id=file_id)
+            raise FileNotInProjectError(file_id=file_id)
         # The processed file is deleted only after the commit: a failed update keeps it.
         stale = [file_config.processed_path] if file_config.processed_path else []
         file_config.processed = False
@@ -267,8 +267,7 @@ class FileService:
         missing file if the commit failed.
         """
         for path in paths:
-            # Already gone (deleted by hand, volume reset) is fine. Not caught as
-            # FileNotFoundError: in this module that name is the API error class.
+            # Already gone (deleted by hand, volume reset) is fine.
             if not os.path.exists(path):
                 continue
             try:
@@ -403,7 +402,7 @@ class FileService:
             raise ProjectNotFoundError(project_id)
         file = self.session.get(File, file_id)
         if not file:
-            raise FileNotFoundError(file_id)
+            raise FileNotInProjectError(file_id)
         link = self.session.exec(
             select(FileProjectLink).where(
                 FileProjectLink.project_id == project_id,
@@ -412,7 +411,7 @@ class FileService:
         ).first()
         if not link:
             # File not part of the project
-            raise FileNotFoundError(file_id)
+            raise FileNotInProjectError(file_id)
 
         out: dict[str, list[dict]] = {}
         variables = self.session.exec(
@@ -535,7 +534,7 @@ class FileService:
             )
         ).first()
         if not noise:
-            raise FileNotFoundError(file_id=file_id)
+            raise FileNotInProjectError(file_id=file_id)
         render_reads = []
         for variable in render_data.variables:
             cfg_tuple = next(

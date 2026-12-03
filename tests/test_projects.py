@@ -222,7 +222,7 @@ class TestKnownFiles:
     def test_known_path_is_not_read_again(self, monkeypatch, client: TestClient):
         from api.utils import DataProcessor
 
-        read = DataProcessor.read_data_test
+        from .conftest import fake_read_data as read
         calls = []
 
         def record(paths):

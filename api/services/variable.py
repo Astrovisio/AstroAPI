@@ -2,7 +2,7 @@ from typing import List
 
 from sqlmodel import Session, select
 
-from api.error_handlers import FileNotFoundError
+from api.error_handlers import FileNotInProjectError
 from api.models import (
     File,
     FileUpdate,
@@ -34,7 +34,7 @@ class VariableService:
         db_file = self.session.exec(select(File).where(File.id == file_id)).first()
 
         if not db_file:
-            raise FileNotFoundError(file_id=file_id)
+            raise FileNotInProjectError(file_id=file_id)
 
         for var_data in file_data.variables:
             db_var = self.session.exec(

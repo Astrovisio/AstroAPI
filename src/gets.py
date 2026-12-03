@@ -76,29 +76,6 @@ def _fits_stats(path: str, nbins: int, record) -> int:
     return int(counts["x"].sum())
 
 
-def getSimFamily(path: str) -> List[str]:
-
-    with load_data(path) as sim:
-        families = [str(el) for el in sim.families()]
-
-    return families
-
-
-def getKeys(path: str, family=None) -> list:
-
-    if getFileType(path) == "fits":
-        return ["x", "y", "z", "value"]
-
-    else:
-        with load_data(path) as sim:
-            keys = sim.loadable_keys()
-
-        del sim
-        gc.collect()
-
-        return keys
-
-
 def get_file_stats(file: str, nbins: int = 50) -> Dict[str, object]:
     """Thresholds and histograms per variable, plus the point count.
 

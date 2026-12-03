@@ -85,3 +85,43 @@ def valid_fits_project():
         "description": "Project with only FITS files",
         "paths": ["file1.fits", "file2.fits"],
     }
+
+
+def fake_read_data(file_paths):
+    """Stand-in for DataProcessor.read_data: tests have no real data files."""
+    import os
+    import random
+
+    from api.models import FileCreate, VariableBase
+
+    files, histos = {}, {}
+    for path in file_paths:
+        name = os.path.basename(path).rsplit(".", 1)[0]
+        file = FileCreate(type="hdf5", name=name, path=path, size=1)
+        file.total_points = random.randint(100, 10_000)
+        histos[path] = {}
+        for _ in range(random.randint(1, 3)):
+            thr_min, thr_max = random.uniform(0.0, 10.0), random.uniform(10.0, 20.0)
+            variable = VariableBase(
+                var_name=f"variable_{random.randint(1, 100)}",
+                unit=random.choice(["K", "m/s", "Jy"]),
+                thr_min=thr_min,
+                thr_max=thr_max,
+                thr_min_sel=thr_min,
+                thr_max_sel=thr_max,
+                selected=random.choice([True, False]),
+                x_axis=random.choice([True, False]),
+                y_axis=random.choice([True, False]),
+                z_axis=random.choice([True, False]),
+            )
+            file.variables.append(variable)
+            histos[path][variable.var_name] = []
+        files[path] = file
+    return files, histos
+
+
+@pytest.fixture(autouse=True)
+def no_data_files(monkeypatch):
+    from api.utils import DataProcessor
+
+    monkeypatch.setattr(DataProcessor, "read_data", staticmethod(fake_read_data))
