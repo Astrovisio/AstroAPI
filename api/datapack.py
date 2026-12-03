@@ -29,6 +29,9 @@ SUFFIX = ".avd"
 HEADER = struct.Struct("<4siii")
 NAME_LENGTH = struct.Struct("<i")
 
+# The client holds one column in one float32 array, which .NET caps at 2 GB.
+MAX_ROWS = (2**31 - 1) // 4
+
 
 def is_datapack(path: str) -> bool:
     """True when ``path`` is a readable file starting with the datapack magic.
@@ -50,6 +53,16 @@ def write_datapack(path: str, df: pl.DataFrame, buffer_size: int = 1 << 22) -> N
     """
     row_count = df.height
     columns = df.columns
+
+    # Checked before the file exists: the client would refuse the result only
+    # after downloading all of it.
+    if not columns:
+        raise ValueError("The result has no columns: select at least one variable.")
+    if row_count > MAX_ROWS:
+        raise ValueError(
+            f"The result has {row_count} rows, more than the {MAX_ROWS} the viewer "
+            "can load. Raise the downsampling or narrow the thresholds."
+        )
 
     with open(path, "wb", buffering=buffer_size) as f:
         f.write(HEADER.pack(MAGIC, len(columns), row_count, 0))

@@ -74,3 +74,16 @@ class FileProcessingError(APIException):
             detail=f"Failed to process files: {error_details}",
             context={"file_paths": file_paths, "error_details": error_details},
         )
+
+
+class MissingAxesError(APIException):
+    def __init__(self, missing_axes: list):
+        super().__init__(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            error_code="MISSING_AXES",
+            detail=(
+                "Select a variable for each axis before processing; "
+                f"missing: {', '.join(missing_axes)}"
+            ),
+            context={"missing_axes": missing_axes},
+        )

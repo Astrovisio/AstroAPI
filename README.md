@@ -22,6 +22,9 @@ This guide will help you set up and run the application.
    ```
    VOLUME_SOURCE=/path/to/data
    ```
+   Optionally, `API_MAX_JOBS` sets how many files are processed at the same time
+   (default `1`). The others wait their turn. Each processing job can take several
+   times the file's size in RAM, so raise it only on a machine with memory to spare.
    > Docker mounts this folder as a volume, enabling the API to read your data and store its own objects within the same directory.
    It is mandatory that the data is kept in a "astrodata" named folder. 
    Docker will use that folder as a docker volume, and will be able to read your data, and store API-related objects in there.

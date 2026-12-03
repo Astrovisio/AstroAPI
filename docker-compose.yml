@@ -10,6 +10,10 @@ services:
       - astronw
     volumes:
       - ${VOLUME_SOURCE}/astrodata:/app/data
+    environment:
+      # Files processed at the same time. Each one can take several times its size
+      # in RAM, so raise it only with memory to spare.
+      - API_MAX_JOBS=${API_MAX_JOBS:-1}
 
 volumes:
   astrodata:
