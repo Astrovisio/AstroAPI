@@ -213,3 +213,43 @@ class TestSkippedVariables:
         files = client.get(f"/api/projects/{project['id']}").json()["files"]
 
         assert files[0]["skipped_variables"] == []
+
+
+@pytest.mark.order(5)
+class TestKnownFiles:
+    """A path the server already knows is not read again (S6)."""
+
+    def test_known_path_is_not_read_again(self, monkeypatch, client: TestClient):
+        from api.utils import DataProcessor
+
+        read = DataProcessor.read_data_test
+        calls = []
+
+        def record(paths):
+            calls.append(list(paths))
+            return read(paths)
+
+        monkeypatch.setattr(DataProcessor, "read_data", staticmethod(record))
+
+        def described(pid):
+            project = client.get(f"/api/projects/{pid}").json()
+            file = next(f for f in project["files"] if f["path"] == "known.hdf5")
+            url = f"/api/projects/{pid}/file/{file['id']}"
+            variables = [
+                (v["var_name"], v["thr_min"], v["thr_max"])
+                for v in client.get(url).json()["variables"]
+            ]
+            return file["total_points"], variables, client.get(f"{url}/histos").json()
+
+        p1 = client.post("/api/projects/", json={"name": "k1", "paths": ["known.hdf5"]})
+        p2 = client.post(
+            "/api/projects/", json={"name": "k2", "paths": ["known.hdf5", "fresh.hdf5"]}
+        )
+        replaced = client.put(
+            f"/api/projects/{p1.json()['id']}/files",
+            json={"paths": ["known.hdf5", "fresh.hdf5"]},
+        )
+
+        assert replaced.status_code == 200
+        assert calls == [["known.hdf5"], ["fresh.hdf5"]]
+        assert described(p1.json()["id"]) == described(p2.json()["id"])

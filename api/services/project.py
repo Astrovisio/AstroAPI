@@ -47,6 +47,16 @@ class ProjectService:
     - Collaborates with FileService and VariableService.
     """
 
+    def _read_new_files(self, paths: List[str]):
+        """Read only the paths the server does not know yet.
+
+        A known file keeps its stored variables, point count and histograms:
+        reading it again costs minutes and gigabytes for the same answer.
+        """
+        known = set(self.session.exec(select(File.path).where(File.path.in_(paths))))
+        new = [path for path in paths if path not in known]
+        return data_processor.read_data(new) if new else ({}, {})
+
     def __init__(self, session: Session):
         self.session = session
 
@@ -55,9 +65,7 @@ class ProjectService:
         Create a project with files and their variables in one transaction.
         Implements caching - reuses existing processed files.
         """
-        file_variables_map, file_histos_map = data_processor.read_data(
-            project_data.paths
-        )
+        file_variables_map, file_histos_map = self._read_new_files(project_data.paths)
 
         db_project = Project(
             name=project_data.name,
@@ -192,7 +200,7 @@ class ProjectService:
         # Read the new files first: one that fails leaves the project untouched.
         file_variables_map = None
         if files_to_add:
-            file_variables_map, file_histos_map = data_processor.read_data(
+            file_variables_map, file_histos_map = self._read_new_files(
                 list(files_to_add)
             )
 

@@ -1,27 +1,26 @@
-from types import SimpleNamespace
-
 import numpy as np
 import polars as pl
 
-from src.processors import downsample_dataframe, filter_dataframe
+from src import processors
+from src.processors import filter_dataframe, keep_mask
 from src.utils import getFileType
 
 
-def frame(rows: int) -> pl.DataFrame:
-    return pl.DataFrame({"a": np.arange(rows, dtype=np.float32)})
+class TestKeepMask:
+    def test_no_draw_when_nothing_is_dropped(self):
+        # 1.0 is the default: drawing for it would cost a pass for nothing.
+        rng = np.random.default_rng()
 
+        assert keep_mask(100, 1.0, rng) is None
+        assert keep_mask(100, None, rng) is None
 
-class TestDownsample:
-    def test_full_fraction_returns_the_same_frame(self):
-        # 1.0 is the default: sampling it would copy the whole dataset for nothing.
-        df = frame(100)
+    def test_each_point_kept_with_the_fraction(self, monkeypatch):
+        monkeypatch.setattr(processors, "DRAW_CHUNK", 7)  # several chunks
 
-        assert downsample_dataframe(SimpleNamespace(downsampling=1.0), df) is df
+        mask = keep_mask(10_000, 0.3, np.random.default_rng(1))
 
-    def test_fraction_below_one_samples(self):
-        out = downsample_dataframe(SimpleNamespace(downsampling=0.5), frame(100))
-
-        assert out.height == 50
+        assert mask.shape == (10_000,) and mask.dtype == bool
+        assert abs(mask.sum() - 3000) < 5 * np.sqrt(10_000 * 0.3 * 0.7)
 
 
 class TestFilterThresholds:
