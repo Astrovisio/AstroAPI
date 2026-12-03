@@ -125,11 +125,9 @@ class FileService:
         if not file_config:
             # The file exists but is not part of this project.
             raise FileNotFoundError(file_id=file_id)
+        # The processed file is deleted only after the commit: a failed update keeps it.
+        stale = [file_config.processed_path] if file_config.processed_path else []
         file_config.processed = False
-        # The processed file may already be gone (deleted by hand, volume reset): that must
-        # not make every later update of this file fail.
-        if file_config.processed_path and os.path.exists(file_config.processed_path):
-            os.remove(file_config.processed_path)
         file_config.processed_path = None
         file_config.order = file_update.order
 
@@ -149,6 +147,7 @@ class FileService:
         self.delete_renders(project_id, file_id)
         self.session.add(file_config)
         self.session.commit()
+        self.remove_processed_files(stale)
         self.session.refresh(file_config)
         file_read = FileRead.model_validate(db_file)
         file_read.processed = file_config.processed
@@ -390,8 +389,6 @@ class FileService:
                     )
                     self.session.add(hb)
 
-        self.session.commit()
-
     def get_histos(self, *, project_id: int, file_id: int) -> dict[str, list[dict]]:
         """
         Return histograms for all variables of a file in a project as:
@@ -482,8 +479,6 @@ class FileService:
                 else var.thr_max,
             )
             self.session.add(render)
-
-        self.session.commit()
 
     def get_render(self, project_id: int, file_id: int) -> RenderRead:
         """Get render settings for a specific file"""
@@ -589,4 +584,3 @@ class FileService:
         self.session.add(noise_link)
         for render in renders:
             self.session.delete(render)
-        self.session.commit()

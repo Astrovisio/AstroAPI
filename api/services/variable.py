@@ -76,7 +76,6 @@ class VariableService:
                     z_axis=var_data.z_axis,
                 )
                 self.session.add(new_config)
-            self.session.commit()
 
     def get_file_variable_configs(
         self, project_id: int, file_id: int

@@ -71,7 +71,8 @@ class ProcessJobService:
 
     def start_file_processing(self, project_id: int, file_id: int) -> int:
         """Start processing a single file in the background"""
-        file_data = FileService(self.session).get_file(project_id, file_id)
+        file_service = FileService(self.session)
+        file_data = file_service.get_file(project_id, file_id)
 
         # Only selected variables become columns, so an axis must be both.
         missing = [
@@ -81,6 +82,9 @@ class ProcessJobService:
         ]
         if missing:
             raise MissingAxesError(missing)
+
+        # Committed with the job, or alone when the request joins an active one.
+        file_service.create_render(project_id, file_id)
 
         # A second request for the same file joins the active job: the job reads
         # the settings when it starts and fails if they change while it runs.
@@ -92,6 +96,7 @@ class ProcessJobService:
             )
         ).first()
         if active:
+            self.session.commit()
             return active.id
 
         new_job = ProcessJob(

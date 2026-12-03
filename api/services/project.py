@@ -186,32 +186,33 @@ class ProjectService:
 
         current_file_paths = {f.path for f in db_project.files}
         new_file_paths_set = set(new_file_paths)
-
-        # Files to remove
         files_to_remove = current_file_paths - new_file_paths_set
-        if files_to_remove:
-            file_service = FileService(self.session)
-            processed = file_service.remove_files_from_project(
-                project_id, list(files_to_remove)
-            )
-            self.session.commit()
-            FileService.remove_processed_files(processed)
-
-        # Files to add
         files_to_add = new_file_paths_set - current_file_paths
+
+        # Read the new files first: one that fails leaves the project untouched.
+        file_variables_map = None
         if files_to_add:
             file_variables_map, file_histos_map = data_processor.read_data(
                 list(files_to_add)
             )
-            file_service = FileService(self.session)
+
+        file_service = FileService(self.session)
+        processed = []
+        if files_to_remove:
+            processed = file_service.remove_files_from_project(
+                project_id, list(files_to_remove)
+            )
+        if files_to_add:
             file_service.add_files_to_project(
                 project_id, list(files_to_add), file_variables_map
             )
-
             file_service.add_histos_to_file(file_histos_map)
-            self.session.commit()
-            return _with_skipped(self.get_project(project_id), file_variables_map)
 
+        self.session.commit()
+        FileService.remove_processed_files(processed)
+
+        if file_variables_map is not None:
+            return _with_skipped(self.get_project(project_id), file_variables_map)
         return self.get_project(project_id)
 
     def update_project(
@@ -292,9 +293,13 @@ class ProjectService:
         self.session.flush()
 
         for file in db_project.files:
+            source = self.session.get(FileProjectLink, (project_id, file.id))
+            # The copy starts unprocessed: the processed file belongs to the source.
             new_link = FileProjectLink(
                 project_id=new_project.id,
                 file_id=file.id,
+                order=source.order,
+                downsampling=source.downsampling,
             )
             self.session.add(new_link)
 
