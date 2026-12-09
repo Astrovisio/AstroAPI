@@ -133,7 +133,7 @@ memory while parsing.
 ## Development Workflow & Quality Gates
 
 - Work happens on feature branches merged through PRs; small, focused commits.
-- `pytest` (CI: `.github/workflows/test_on_push.yml`, `API_TEST=true`) MUST pass. At least
+- `pytest` (CI: `.github/workflows/test_on_push.yml`) MUST pass. At least
   the error-contract tests MUST run through the real `get_session` dependency: an override
   must not hide error handling.
 - Every bug fix ships with a regression test, as `tests/test_read_isolation.py` and
@@ -155,4 +155,4 @@ semantic versioning: MAJOR for removing/redefining a principle, MINOR for adding
 or materially expanding guidance, PATCH for wording fixes. `README.md` remains the runtime
 setup guide; the client-side rules live in the Astrovisio constitution.
 
-**Version**: 1.0.0 | **Ratified**: 2026-12-01 | **Last Amended**: 2026-12-01
+**Version**: 1.0.1 | **Ratified**: 2026-12-01 | **Last Amended**: 2026-12-09
