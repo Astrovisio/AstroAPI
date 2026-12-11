@@ -17,17 +17,17 @@ This guide will help you set up and run the application.
    ```
 2. **Create a `.env` File**:
    
-   This file should define the path to your local data directory. The data must be stored in a folder named astrodata.
-   Example `.env`:
+   Your data must be stored in a folder named `astrodata`. `VOLUME_SOURCE` is the path
+   of the folder that **contains** `astrodata`, not of `astrodata` itself.
+   Example `.env`, with the data in `/path/to/data/astrodata`:
    ```
    VOLUME_SOURCE=/path/to/data
    ```
+   > Docker mounts `astrodata` as a volume, so the API can read your data and store its own files in the same folder.
+
    Optionally, `API_MAX_JOBS` sets how many files are processed at the same time
    (default `1`). The others wait their turn. Each processing job can take several
    times the file's size in RAM, so raise it only on a machine with memory to spare.
-   > Docker mounts this folder as a volume, enabling the API to read your data and store its own objects within the same directory.
-   It is mandatory that the data is kept in a "astrodata" named folder. 
-   Docker will use that folder as a docker volume, and will be able to read your data, and store API-related objects in there.
 
 3. **Build and Start the Application**:
 
@@ -36,6 +36,7 @@ This guide will help you set up and run the application.
    ```
 
    - The API works on port 8000. Make sure it is free and available on your system.
+     It listens on `127.0.0.1` only: it has no authentication, so it is not reachable from other machines.
    - The mandatory steps finish here. Now you can start using the Unity application! For more low-level users, the API can be accessed at `http://localhost:8000`.
    The documentation is accessible at `http://localhost:8000/docs`.
 
@@ -76,7 +77,6 @@ Minimum structure
 
 ## FITS file requirements
 
-- Currently, only FITS files are supported for processing and visualization.
 - The Primary HDU must contain a 3D data cube (NAXIS=3), i.e., three axes + one data value dimension to visualize.
 
 ## Data model concepts (high level)
@@ -107,5 +107,9 @@ Files:
 - GET /projects/{project_id}/file/{file_id}/render — Get render settings
 - PUT /projects/{project_id}/file/{file_id}/render — Update render settings
 - GET /projects/{project_id}/file/{file_id}/histos — Get histograms for all variables
+
+Jobs:
+- GET /jobs/{job_id}/progress — Processing progress of a job
+- GET /jobs/{job_id}/result — Download the processed file of a finished job
 
 See the schemas and try requests in /docs.
