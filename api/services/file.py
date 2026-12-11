@@ -1,11 +1,16 @@
+import logging
 import os
 from datetime import datetime
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 from sqlalchemy.orm import selectinload
 from sqlmodel import Session, select
 
-from api.error_handlers import FileNotFoundError, ProjectNotFoundError
+from api.error_handlers import (
+    FileNotInProjectError,
+    ProjectNotFoundError,
+    RenderNotFoundError,
+)
 from api.models import (
     File,
     FileCreate,
@@ -23,7 +28,11 @@ from api.models import (
     VariableHistogram,
 )
 
+from src.utils import getFileType
+
 from .variable import VariableService
+
+logger = logging.getLogger(__name__)
 
 
 class FileService:
@@ -43,13 +52,19 @@ class FileService:
     def __init__(self, session: Session):
         self.session = session
 
-    def get_file(self, project_id: int, file_id: int) -> FileRead:
-        """Get a single file in a project with its variable configurations."""
+    def get_file(
+        self, project_id: int, file_id: int, touch_project: bool = False
+    ) -> FileRead:
+        """Get a single file in a project with its variable configurations.
+
+        Reads only, unless ``touch_project`` is set. Committing while a caller is
+        iterating ORM instances expires them, and the resulting refresh raises
+        ObjectDeletedError if a concurrent request removed the row meanwhile, so
+        the ``last_opened`` write happens once at the very end.
+        """
         db_project = self.session.get(Project, project_id)
         if not db_project:
             raise ProjectNotFoundError(project_id=project_id)
-        db_project.last_opened = datetime.utcnow()
-        self.session.commit()
 
         db_file = self.session.exec(
             select(File, FileProjectLink)
@@ -62,7 +77,7 @@ class FileService:
         ).first()
 
         if not db_file:
-            raise FileNotFoundError(file_id=file_id)
+            raise FileNotInProjectError(file_id=file_id)
 
         file_obj, file_project_link_obj = db_file
         file_read = FileRead.model_validate(file_obj)
@@ -86,6 +101,11 @@ class FileService:
                         var, cfg
                     )
 
+        if touch_project:
+            db_project.last_opened = datetime.utcnow()
+            self.session.add(db_project)
+            self.session.commit()
+
         return file_read
 
     def update_file(
@@ -95,15 +115,19 @@ class FileService:
 
         db_file = self.session.get(File, file_id)
         if not db_file:
-            raise FileNotFoundError(file_id=file_id)
+            raise FileNotInProjectError(file_id=file_id)
         file_config = self.session.exec(
             select(FileProjectLink).where(
                 FileProjectLink.project_id == project_id,
                 FileProjectLink.file_id == file_id,
             )
         ).first()
+        if not file_config:
+            # The file exists but is not part of this project.
+            raise FileNotInProjectError(file_id=file_id)
+        # The processed file is deleted only after the commit: a failed update keeps it.
+        stale = [file_config.processed_path] if file_config.processed_path else []
         file_config.processed = False
-        os.remove(file_config.processed_path) if file_config.processed_path else None
         file_config.processed_path = None
         file_config.order = file_update.order
 
@@ -123,6 +147,7 @@ class FileService:
         self.delete_renders(project_id, file_id)
         self.session.add(file_config)
         self.session.commit()
+        self.remove_processed_files(stale)
         self.session.refresh(file_config)
         file_read = FileRead.model_validate(db_file)
         file_read.processed = file_config.processed
@@ -147,13 +172,15 @@ class FileService:
 
         return FileRead.model_validate(file_read)
 
-    def get_cached_file(self, project_id: int, file_id: int) -> FileRead:
-        """Check if file is already processed and return it."""
+    def get_cached_file(self, project_id: int, file_id: int) -> Optional[FileRead]:
+        """Return the file with its processed state, or None if not in the project."""
         db_file = self.session.exec(
             select(File, FileProjectLink)
             .join(FileProjectLink)
             .where(File.id == file_id, FileProjectLink.project_id == project_id)
         ).first()
+        if not db_file:
+            return None
 
         file_read = FileRead.model_validate(db_file[0])
         file_read.processed = db_file[1].processed
@@ -163,28 +190,90 @@ class FileService:
 
     def remove_files_from_project(
         self, project_id: int, file_paths_to_remove: List[str]
-    ) -> None:
-        """Remove file-project links and orphaned files."""
+    ) -> List[str]:
+        """Detach files from a project; returns processed files to delete after commit."""
         files_to_remove = self.session.exec(
             select(File).where(File.path.in_(file_paths_to_remove))
         ).all()
+        return [
+            path
+            for db_file in files_to_remove
+            if (path := self.detach_file(project_id, db_file)) is not None
+        ]
 
-        for db_file in files_to_remove:
-            link = self.session.exec(
-                select(FileProjectLink).where(
-                    FileProjectLink.project_id == project_id,
-                    FileProjectLink.file_id == db_file.id,
+    def detach_file(self, project_id: int, db_file: File) -> Optional[str]:
+        """Remove a file from a project and everything that depends on the pair.
+
+        Variable configs (and their render settings) of the pair go, the link
+        goes, and the file with its variables and histograms goes too once no
+        project uses it. Nothing may be left behind: SQLite reuses the highest
+        id, so an orphan config would attach itself to the next file added.
+
+        Returns the processed file to delete, which the caller removes only
+        after committing (remove_processed_files).
+        """
+        configs = self.session.exec(
+            select(ProjectFileVariableConfig).where(
+                ProjectFileVariableConfig.project_id == project_id,
+                ProjectFileVariableConfig.file_id == db_file.id,
+            )
+        ).all()
+        for cfg in configs:
+            for render in self.session.exec(
+                select(RenderSettings).where(RenderSettings.config_id == cfg.id)
+            ).all():
+                self.session.delete(render)
+            self.session.delete(cfg)
+
+        processed_path = None
+        link = self.session.exec(
+            select(FileProjectLink).where(
+                FileProjectLink.project_id == project_id,
+                FileProjectLink.file_id == db_file.id,
+            )
+        ).first()
+        if link:
+            processed_path = link.processed_path
+            self.session.delete(link)
+        self.session.flush()
+
+        still_used = self.session.exec(
+            select(FileProjectLink).where(FileProjectLink.file_id == db_file.id)
+        ).first()
+        if not still_used:
+            variable_ids = [v.id for v in db_file.variables]
+            histograms = self.session.exec(
+                select(VariableHistogram).where(
+                    VariableHistogram.variable_id.in_(variable_ids)
                 )
-            ).first()
-            if link:
-                self.session.delete(link)
-
-            remaining_links = self.session.exec(
-                select(FileProjectLink).where(FileProjectLink.file_id == db_file.id)
             ).all()
+            for histogram in histograms:
+                for bin_row in self.session.exec(
+                    select(HistogramBin).where(
+                        HistogramBin.histogram_id == histogram.id
+                    )
+                ).all():
+                    self.session.delete(bin_row)
+                self.session.delete(histogram)
+            self.session.delete(db_file)  # variables cascade
 
-            if not remaining_links:
-                self.session.delete(db_file)
+        return processed_path
+
+    @staticmethod
+    def remove_processed_files(paths: List[str]) -> None:
+        """Delete processed files once the commit that dropped them succeeded.
+
+        Deleting before the commit would leave the database pointing at a
+        missing file if the commit failed.
+        """
+        for path in paths:
+            # Already gone (deleted by hand, volume reset) is fine.
+            if not os.path.exists(path):
+                continue
+            try:
+                os.remove(path)
+            except OSError:
+                logger.warning("Could not delete processed file %s", path, exc_info=True)
 
     def add_files_to_project(
         self,
@@ -201,7 +290,7 @@ class FileService:
             if existing_file:
                 db_file = existing_file
             else:
-                file_type = "hdf5" if file_path.endswith(".hdf5") else "fits"
+                file_type = getFileType(file_path)
                 db_file = File(
                     type=file_type,
                     name=file_variables_map[file_path].name,
@@ -299,8 +388,6 @@ class FileService:
                     )
                     self.session.add(hb)
 
-        self.session.commit()
-
     def get_histos(self, *, project_id: int, file_id: int) -> dict[str, list[dict]]:
         """
         Return histograms for all variables of a file in a project as:
@@ -315,7 +402,7 @@ class FileService:
             raise ProjectNotFoundError(project_id)
         file = self.session.get(File, file_id)
         if not file:
-            raise FileNotFoundError(file_id)
+            raise FileNotInProjectError(file_id)
         link = self.session.exec(
             select(FileProjectLink).where(
                 FileProjectLink.project_id == project_id,
@@ -324,7 +411,7 @@ class FileService:
         ).first()
         if not link:
             # File not part of the project
-            raise FileNotFoundError(file_id)
+            raise FileNotInProjectError(file_id)
 
         out: dict[str, list[dict]] = {}
         variables = self.session.exec(
@@ -363,8 +450,10 @@ class FileService:
 
     def create_render(self, project_id: int, file_id: int) -> None:
         """Create default render settings for a specific file"""
-        cfgs = self.session.exec(
-            select(ProjectFileVariableConfig).where(
+        rows = self.session.exec(
+            select(ProjectFileVariableConfig, Variable)
+            .join(Variable, ProjectFileVariableConfig.variable_id == Variable.id)
+            .where(
                 ProjectFileVariableConfig.project_id == project_id,
                 ProjectFileVariableConfig.file_id == file_id,
                 ProjectFileVariableConfig.selected == 1,
@@ -372,20 +461,23 @@ class FileService:
         ).all()
         existing_renders = self.session.exec(
             select(RenderSettings).where(
-                RenderSettings.config_id.in_([cfg.id for cfg in cfgs])
+                RenderSettings.config_id.in_([cfg.id for cfg, _ in rows])
             )
         ).all()
         if existing_renders:
             return
-        for cfg in cfgs:
+        for cfg, var in rows:
+            # The selected range is null until the client sets one: use the full range.
             render = RenderSettings(
                 config_id=cfg.id,
-                vis_thr_min=cfg.thr_min_sel,
-                vis_thr_max=cfg.thr_max_sel,
+                vis_thr_min=cfg.thr_min_sel
+                if cfg.thr_min_sel is not None
+                else var.thr_min,
+                vis_thr_max=cfg.thr_max_sel
+                if cfg.thr_max_sel is not None
+                else var.thr_max,
             )
             self.session.add(render)
-
-        self.session.commit()
 
     def get_render(self, project_id: int, file_id: int) -> RenderRead:
         """Get render settings for a specific file"""
@@ -441,6 +533,8 @@ class FileService:
                 FileProjectLink.file_id == file_id,
             )
         ).first()
+        if not noise:
+            raise FileNotInProjectError(file_id=file_id)
         render_reads = []
         for variable in render_data.variables:
             cfg_tuple = next(
@@ -451,6 +545,9 @@ class FileService:
                 continue
             cfg = cfg_tuple[0]
             render = next((r for r in renders if r.config_id == cfg.id), None)
+            if render is None:
+                # Created when processing starts; nothing is committed on raise.
+                raise RenderNotFoundError(file_id=file_id, var_name=variable.var_name)
             for key, value in variable.model_dump(exclude={"var_name"}).items():
                 setattr(render, key, value)
             self.session.add(render)
@@ -486,4 +583,3 @@ class FileService:
         self.session.add(noise_link)
         for render in renders:
             self.session.delete(render)
-        self.session.commit()

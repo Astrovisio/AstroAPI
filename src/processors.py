@@ -1,86 +1,121 @@
-import gc
+from typing import Optional
 
+import numpy as np
 import polars as pl
-from astropy.table import Table
 
 from api.models import FileRead
-from src.loaders import load_data
+from src.loaders import fits_planes, load_data, release
 from src.utils import getFileType
 
-
-def downsample_dataframe(file: FileRead, df: pl.DataFrame) -> pl.DataFrame:
-    if file and "downsampling" in file.model_dump():
-        df = df.sample(fraction=file.downsampling)
-    return df
+# Random draws are made in chunks so the draw costs one byte per point, not eight.
+DRAW_CHUNK = 1 << 24
 
 
-def fits_to_dataframe(file_path: str, progress_callback=None):
+def keep_mask(n: int, fraction: Optional[float], rng: np.random.Generator):
+    """Keep each of n points independently with probability ``fraction``.
 
-    # Load the spectral cube
-    with load_data(file_path) as obs:
-        table = Table(obs[0].data)
+    None when nothing would be dropped (fraction unset or >= 1): no draw, no copy.
+    A per-point draw works on data read in pieces and never empties a sparse piece
+    by rounding, unlike an exact count per piece.
+    """
+    if fraction is None or fraction >= 1:
+        return None
+    mask = np.empty(n, dtype=bool)
+    for start in range(0, n, DRAW_CHUNK):
+        stop = min(start + DRAW_CHUNK, n)
+        mask[start:stop] = rng.random(stop - start) < fraction
+    return mask
 
-        def expand_table(table, progress_callback=None):
-            total = len(table.columns)
-            for idx, col in enumerate(table.columns):
-                df = pl.from_pandas(Table(table[col]).to_pandas())
-                df.columns = [str(i) for i in range(len(df.columns))]
-                df = df.with_row_index("y").with_columns(pl.col("y").cast(pl.UInt16))
-                df = df.unpivot(index="y", variable_name="x").with_columns(
-                    pl.col("x").cast(pl.UInt16)
-                )
-                df = df.with_columns(pl.lit(col.split("col")[1], pl.UInt16).alias("z"))
-                df = df.remove(pl.col("value") == 0).drop_nulls(subset=["value"])
-                df = df["x", "y", "z", "value"]
-                if progress_callback:
-                    progress_callback((idx + 1) / total)
-                yield (df)
 
-        df = pl.concat(expand_table(table, progress_callback))[["x", "y", "z", "value"]]
+def fits_to_dataframe(file: FileRead, progress_callback=None) -> pl.DataFrame:
+    """Kept voxels of the cube as x, y, z, value, built one plane at a time.
 
-        del table
+    Each plane is downsampled and thresholded before the next is read, so memory is
+    the kept points plus one plane. Rows come in plane order, then x, then y.
+    """
+    rng = np.random.default_rng()
+    frames = []
+    for z, planes, plane, valid in fits_planes(file.path):
+        # Transposed so nonzero walks x first, then y within each x.
+        xs, ys = np.nonzero(valid.T)
+        values = plane.T[xs, ys]
+        keep = keep_mask(xs.size, file.downsampling, rng)
+        if keep is not None:
+            xs, ys, values = xs[keep], ys[keep], values[keep]
+        df = pl.DataFrame(
+            {
+                "x": xs.astype(np.uint16),
+                "y": ys.astype(np.uint16),
+                "z": np.full(xs.size, z, dtype=np.uint16),
+                "value": values,
+            }
+        )
+        frames.append(filter_dataframe(df, file))
+        if progress_callback:
+            progress_callback((z + 1) / planes)
+    # No rechunk: the datapack writer reads one column at a time anyway, and a
+    # rechunk would hold the result twice.
+    return pl.concat(frames, rechunk=False)
 
-    del obs
-    gc.collect()
 
-    return df
+def _source(var_name: str):
+    """Loader array holding a variable, and its component (None for a scalar)."""
+    if var_name in ("x", "y", "z"):
+        return "pos", "xyz".index(var_name)
+    if "-" in var_name:
+        base, i = var_name.rsplit("-", 1)
+        return base, int(i)
+    return var_name, None
 
 
 def pynbody_to_dataframe(file: FileRead, family=None, progress_callback=None):
+    """Selected variables as float32 columns, one loader array in memory at a time.
+
+    The particles to keep are drawn once, so every column keeps the same ones.
+    Components of one array (x/y/z of pos, vel-0..2) are read together, and the
+    array is released before the next one is loaded.
+    """
+    selected = [v.var_name for v in file.variables if v.selected]
+    first_use = {}
+    for name in selected:
+        first_use.setdefault(_source(name)[0], len(first_use))
+    by_source = sorted(selected, key=lambda name: first_use[_source(name)[0]])
+
+    columns = {}
     with load_data(file.path) as sim:
-
         sim.physical_units()
+        keep = keep_mask(len(sim), file.downsampling, np.random.default_rng())
+        loaded = None
+        for idx, name in enumerate(by_source):
+            source, component = _source(name)
+            if loaded not in (None, source):
+                release(sim, loaded)
+            loaded = source
+            values = np.asarray(sim[source])
+            if component is not None:
+                values = values[:, component]
+            if keep is not None:
+                values = values[keep]
+            columns[name] = pl.Series(name, values.astype(np.float32, copy=False))
+            del values
+            if progress_callback:
+                progress_callback((idx + 1) / len(by_source))
+        if loaded is not None:
+            release(sim, loaded)
 
-        def variable_series(sim, file, progress_callback=None):
-            dtype = pl.Float32
-            total = len(file.variables)
-            for idx, var in enumerate(file.variables):
-                var_name = var.var_name
-                if var.selected:
-                    if "-" in var_name:
-                        base_key, i = var_name.split("-")
-                        name = f"{base_key}-{i}"
-                        arr = sim[base_key][:, int(i)]
-                    else:
-                        name = var_name
-                        arr = sim[var_name]
-                    if progress_callback:
-                        progress_callback((idx + 1) / total)
-                    yield pl.Series(name=name, values=arr, dtype=dtype)
-
-        df = pl.DataFrame(variable_series(sim, file, progress_callback))
-
-    del sim
-    gc.collect()
-
-    return df
+    return pl.DataFrame([columns[name] for name in selected])
 
 
 def filter_dataframe(df: pl.DataFrame, file: FileRead) -> pl.DataFrame:
     filtered_df: pl.DataFrame = df.clone()
 
     for var in file.variables:
-        if var.selected and var.thr_min_sel and var.thr_max_sel:
+        # "is not None", never truthiness: 0.0 is a real bound (FITS axes start at 0).
+        if (
+            var.selected
+            and var.thr_min_sel is not None
+            and var.thr_max_sel is not None
+        ):
             filtered_df = filtered_df.filter(
                 pl.col(var.var_name).is_between(var.thr_min_sel, var.thr_max_sel)
             )
@@ -92,10 +127,8 @@ def convertToDataframe(
     file: FileRead, family=None, progress_callback=None
 ) -> pl.DataFrame:
     if getFileType(file.path) == "fits":
-        df = fits_to_dataframe(file.path, progress_callback)
+        # Downsampled and thresholded plane by plane.
+        return fits_to_dataframe(file, progress_callback)
 
-    else:
-        df = pynbody_to_dataframe(file, family, progress_callback)
-    df = downsample_dataframe(file, df)
-
+    df = pynbody_to_dataframe(file, family, progress_callback)
     return filter_dataframe(df, file)

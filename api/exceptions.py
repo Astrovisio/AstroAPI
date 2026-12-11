@@ -18,26 +18,6 @@ class APIException(HTTPException):
         self.context = context or {}
 
 
-class ProjectNotFoundError(APIException):
-    def __init__(self, project_id: int):
-        super().__init__(
-            status_code=404,
-            detail=f"Project with id {project_id} not found",
-            error_code="PROJECT_NOT_FOUND",
-            context={"project_id": project_id},
-        )
-
-
-class ConfigProcessNotFoundError(APIException):
-    def __init__(self, project_id: int, var_name: str):
-        super().__init__(
-            status_code=404,
-            detail=f"ConfigProcess not found for project {project_id} and variable '{var_name}'",
-            error_code="CONFIG_PROCESS_NOT_FOUND",
-            context={"project_id": project_id, "var_name": var_name},
-        )
-
-
 class DataProcessingError(APIException):
     def __init__(self, detail: str, context: Optional[Dict[str, Any]] = None):
         super().__init__(

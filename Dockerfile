@@ -1,9 +1,11 @@
 FROM python:3.10-slim
 
-RUN apt-get update
-RUN apt-get install -y --no-install-recommends build-essential gcc
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends build-essential gcc \
+    && rm -rf /var/lib/apt/lists/*
 
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
+# Pinned: a new uv release must not change the build without a commit.
+COPY --from=ghcr.io/astral-sh/uv:0.13.12 /uv /uvx /bin/
 
 WORKDIR /app
 
@@ -15,4 +17,5 @@ COPY . /app
 
 ENV PYTHONPATH=/app
 
-CMD ["uv", "run", "api/main.py", "--host", "0.0.0.0"]
+# Host, port and log level come from API_HOST / API_PORT / API_LOG_LEVEL.
+CMD ["uv", "run", "api/main.py"]

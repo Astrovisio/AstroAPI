@@ -1,1 +1,13 @@
+# Only what the server runs goes into the image (constitution II: no data, no databases).
 .venv
+.git
+.github
+.claude
+.specify
+.env
+data/
+specs/
+tests/
+**/__pycache__
+*.db
+*.avd

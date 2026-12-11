@@ -1,6 +1,8 @@
+import os
 from typing import List
 
 from fastapi import APIRouter, Response
+from fastapi.responses import FileResponse
 
 from api.deps import FileServiceDep, ProcessJobServiceDep, ProjectServiceDep
 from api.models import (
@@ -73,7 +75,9 @@ def replace_project_files(
 @router.get("/{project_id}/file/{file_id}", response_model=FileRead)
 def read_file(*, project_id: int, file_id: int, service: FileServiceDep):
     """Get a single file in a project"""
-    return service.get_file(project_id=project_id, file_id=file_id)
+    return service.get_file(
+        project_id=project_id, file_id=file_id, touch_project=True
+    )
 
 
 @router.put("/{project_id}/file/{file_id}", response_model=FileRead)
@@ -86,7 +90,7 @@ def update_file(
     )
 
 
-@router.get("/{project_id}/file/{file_id}/process")
+@router.get("/{project_id}/file/{file_id}/process", response_class=FileResponse)
 def processed_file(*, project_id: int, file_id: int, service: FileServiceDep):
     """Get processed file"""
 
@@ -95,16 +99,15 @@ def processed_file(*, project_id: int, file_id: int, service: FileServiceDep):
         return Response(
             content="File not found", status_code=404, media_type="text/plain"
         )
-    if not file.processed:
+    if not file.processed or not os.path.isfile(file.processed_path or ""):
         return Response(
             content="File not processed yet",
             status_code=400,
             media_type="text/plain",
         )
 
-    with open(file.processed_path, "rb") as f:
-        data = f.read()
-    return Response(content=data, media_type="application/octet-stream")
+    # Streamed in chunks: see the note in api/routes/jobs.py.
+    return FileResponse(file.processed_path, media_type="application/octet-stream")
 
 
 @router.post("/{project_id}/file/{file_id}/process")
@@ -113,13 +116,10 @@ def process_file(
     project_id: int,
     file_id: int,
     pjservice: ProcessJobServiceDep,
-    fservice: FileServiceDep,
 ):
     """Start processing a file"""
 
     job_id = pjservice.start_file_processing(project_id=project_id, file_id=file_id)
-
-    fservice.create_render(project_id=project_id, file_id=file_id)
 
     return {"job_id": job_id}
 

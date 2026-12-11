@@ -173,3 +173,6 @@ cython_debug/
 
 test.py
 .files
+
+# Claude Code personal settings (permissions): per machine, never shared
+.claude/settings.local.json

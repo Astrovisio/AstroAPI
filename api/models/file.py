@@ -16,6 +16,7 @@ class FileBase(SQLModel):
 
 class FileCreate(FileBase):
     variables: List[VariableBase] = []
+    skipped_variables: List[str] = []
 
 
 class FileRead(FileBase):
@@ -25,6 +26,9 @@ class FileRead(FileBase):
     processed_path: Optional[str] = None
     order: Optional[int] = -1
     variables: List[VariableRead] = []
+    # Variables left out at ingestion because they have no finite value. Not
+    # stored: only the answer that added the file (create, replace files) fills it.
+    skipped_variables: List[str] = []
 
 
 class FileUpdate(FileBase):
