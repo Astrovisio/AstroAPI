@@ -1,6 +1,7 @@
+import logging
 import os
 from contextlib import nullcontext
-from threading import Thread
+from threading import BoundedSemaphore, Thread
 from typing import Dict, List, Optional
 
 import polars as pl
@@ -8,10 +9,37 @@ from sqlmodel import Session, select
 
 from api.datapack import SUFFIX, is_datapack, write_datapack
 from api.db import SessionLocal
+from api.error_handlers import MissingAxesError
 from api.models import FileProjectLink, FileRead, ProcessJob
 from api.utils import data_processor
 
 from .file import FileService
+
+logger = logging.getLogger(__name__)
+
+ACTIVE = ("pending", "processing")
+SETTINGS_CHANGED = (
+    "The file settings changed while it was being processed. Process it again."
+)
+
+
+def _max_jobs() -> int:
+    try:
+        return max(1, int(os.getenv("API_MAX_JOBS", "1")))
+    except ValueError:
+        return 1
+
+
+# Processing peaks add up, so at most API_MAX_JOBS jobs process at once whatever
+# the client sends; the others wait here, still "pending". Waiters are woken in
+# arrival order. A semaphore, not a ThreadPoolExecutor: its workers are not
+# daemon threads, so shutdown would wait for the whole queue.
+_slots = BoundedSemaphore(_max_jobs())
+
+
+def _settings(file: FileRead) -> dict:
+    """What decides a file's processed result."""
+    return file.model_dump(include={"downsampling", "variables"})
 
 
 class ProcessJobService:
@@ -44,12 +72,32 @@ class ProcessJobService:
     def start_file_processing(self, project_id: int, file_id: int) -> int:
         """Start processing a single file in the background"""
         file_service = FileService(self.session)
-
         file_data = file_service.get_file(project_id, file_id)
-        if not file_data:
-            raise ValueError(
-                f"File with id {file_id} not found in project {project_id}"
+
+        # Only selected variables become columns, so an axis must be both.
+        missing = [
+            axis
+            for axis in ("x", "y", "z")
+            if not any(v.selected and getattr(v, f"{axis}_axis") for v in file_data.variables)
+        ]
+        if missing:
+            raise MissingAxesError(missing)
+
+        # Committed with the job, or alone when the request joins an active one.
+        file_service.create_render(project_id, file_id)
+
+        # A second request for the same file joins the active job: the job reads
+        # the settings when it starts and fails if they change while it runs.
+        active = self.session.exec(
+            select(ProcessJob).where(
+                ProcessJob.project_id == project_id,
+                ProcessJob.file_id == file_id,
+                ProcessJob.status.in_(ACTIVE),
             )
+        ).first()
+        if active:
+            self.session.commit()
+            return active.id
 
         new_job = ProcessJob(
             project_id=project_id, file_id=file_id, status="pending", progress=0.0
@@ -62,55 +110,77 @@ class ProcessJobService:
 
         thread = Thread(
             target=self._run_file_processing,
-            args=(job_id, project_id, file_data),
+            args=(job_id, project_id, file_id),
             daemon=True,
         )
         thread.start()
 
         return job_id
 
-    def _run_file_processing(self, job_id: int, project_id: int, file_data: FileRead):
+    def _run_file_processing(self, job_id: int, project_id: int, file_id: int):
         """Run the actual file processing in background thread"""
         result_path = (
             f"./data/astrovisio_files/"
-            f"project_{project_id}_file_{file_data.id}_processed{SUFFIX}"
+            f"project_{project_id}_file_{file_id}_processed{SUFFIX}"
         )
-        tmp_path = f"{result_path}.tmp"
+        # Per job: two jobs for the same file must never write the same file.
+        tmp_path = f"{result_path}.{job_id}.tmp"
 
         try:
-
-            def progress_callback(progress: float):
-                progress = round(progress, 2)
-                self._update_job_progress(job_id, progress)
-
-            self._update_job_status(job_id, "processing")
-
-            processed_file_data = data_processor.process_data(
-                file_config=file_data,
-                progress_callback=progress_callback,
-            )
-
-            # Write to a temporary path first: a crash mid-write must not destroy
-            # the previous good result, since result_path is deterministic.
-            self._write_result(tmp_path, processed_file_data)
-            os.replace(tmp_path, result_path)
-
-            with SessionLocal() as update_session:
-                statement = select(FileProjectLink).where(
-                    FileProjectLink.project_id == project_id,
-                    FileProjectLink.file_id == file_data.id,
-                )
-                file_link = update_session.exec(statement).first()
-                file_link.processed = True
-                file_link.processed_path = result_path
-                update_session.add(file_link)
-                update_session.commit()
-
+            with _slots:
+                self._process(job_id, project_id, file_id, tmp_path, result_path)
             self._update_job_completion(job_id, result_path)
 
         except Exception as e:
+            # The job row keeps only the message; the traceback goes to the log.
+            logger.exception("Processing job %d failed", job_id)
             self._discard(tmp_path)
             self._update_job_error(job_id, str(e))
+
+    def _process(
+        self, job_id: int, project_id: int, file_id: int, tmp_path: str, result_path: str
+    ) -> None:
+        # Read when the job starts, not when it was requested: it may have waited.
+        with SessionLocal() as session:
+            file_data = FileService(session).get_file(project_id, file_id)
+
+        def progress_callback(progress: float):
+            self._update_job_progress(job_id, round(progress, 2))
+
+        self._update_job_status(job_id, "processing")
+
+        processed_file_data = data_processor.process_data(
+            file_config=file_data,
+            progress_callback=progress_callback,
+        )
+
+        # Write to a temporary path first: a crash mid-write must not destroy
+        # the previous good result, since result_path is deterministic.
+        self._write_result(tmp_path, processed_file_data)
+        del processed_file_data
+
+        with SessionLocal() as session:
+            link = session.exec(
+                select(FileProjectLink).where(
+                    FileProjectLink.project_id == project_id,
+                    FileProjectLink.file_id == file_id,
+                )
+            ).first()
+            if link is None:
+                raise RuntimeError(
+                    "The file was removed from the project while it was being processed."
+                )
+            link.processed = True
+            link.processed_path = result_path
+            session.add(link)
+            # The flush takes SQLite's write lock: an edit of this file now waits
+            # until the comparison below and the commit are done.
+            session.flush()
+            current = FileService(session).get_file(project_id, file_id)
+            if _settings(current) != _settings(file_data):
+                raise RuntimeError(SETTINGS_CHANGED)
+            os.replace(tmp_path, result_path)
+            session.commit()
 
     @staticmethod
     def _write_result(path: str, df: pl.DataFrame) -> None:

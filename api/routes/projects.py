@@ -116,13 +116,10 @@ def process_file(
     project_id: int,
     file_id: int,
     pjservice: ProcessJobServiceDep,
-    fservice: FileServiceDep,
 ):
     """Start processing a file"""
 
     job_id = pjservice.start_file_processing(project_id=project_id, file_id=file_id)
-
-    fservice.create_render(project_id=project_id, file_id=file_id)
 
     return {"job_id": job_id}
 

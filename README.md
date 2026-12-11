@@ -22,6 +22,9 @@ This guide will help you set up and run the application.
    ```
    VOLUME_SOURCE=/path/to/data
    ```
+   Optionally, `API_MAX_JOBS` sets how many files are processed at the same time
+   (default `1`). The others wait their turn. Each processing job can take several
+   times the file's size in RAM, so raise it only on a machine with memory to spare.
    > Docker mounts this folder as a volume, enabling the API to read your data and store its own objects within the same directory.
    It is mandatory that the data is kept in a "astrodata" named folder. 
    Docker will use that folder as a docker volume, and will be able to read your data, and store API-related objects in there.
@@ -44,6 +47,20 @@ Example (Linux):
 ```bash
 rm -rf /path/to/astrodata/astrovisio_files
 ```
+
+## Removing leftovers from older versions
+
+Older versions left database rows and processed `.avd` files behind when files were
+removed from a project or a project was deleted. To clean them up once, keeping
+your projects, run with the container up:
+
+```bash
+docker compose exec astroapi uv run python -m api.cleanup          # report only
+docker compose exec astroapi uv run python -m api.cleanup --apply  # delete
+```
+
+Without `--apply` nothing is changed. Only processed files named
+`project_*_file_*_processed.avd` that no project uses are deleted from disk.
 
 ## HDF5 file requirements
 AstroAPI reads HDF5 snapshots via pynbody. Any HDF5 format that pynbody opens (e.g., Gadget HDF5) is supported.
